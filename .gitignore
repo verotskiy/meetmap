@@ -1,0 +1,8 @@
+
+**/node_modules
+pnpm-lock.yaml
+**/dist
+**/.vite
+**/.parcel-cache
+.DS_Store
+.env*
