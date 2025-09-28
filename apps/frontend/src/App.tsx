@@ -1,11 +1,16 @@
+// apps/frontend/src/App.tsx
 import { useEffect, useRef, useState } from "react";
 import * as maplibregl from "maplibre-gl";
 import type { StyleSpecification } from "maplibre-gl";
 
+// экраны/утилиты профиля
+import Registration from "./screens/Registration";
+import { loadProfile } from "./lib/profile";
+
 type LatLng = { lat: number; lon: number };
 const FALLBACK: LatLng = { lat: 43.238949, lon: 76.889709 }; // Алматы
 
-// Растровый стиль OSM (без ключей)
+// Растровый стиль OSM (типизирован)
 const OSM_RASTER_STYLE: StyleSpecification = {
   version: 8,
   sources: {
@@ -20,7 +25,7 @@ const OSM_RASTER_STYLE: StyleSpecification = {
   layers: [{ id: "osm", type: "raster", source: "osm" }],
 };
 
-// --- utils ---
+// утилита для проверки ДР
 const isBirthdayToday = (yyyyMmDd: string | null) => {
   if (!yyyyMmDd) return false;
   const [y, m, d] = yyyyMmDd.split("-").map(Number);
@@ -30,9 +35,26 @@ const isBirthdayToday = (yyyyMmDd: string | null) => {
 };
 
 export default function App() {
+  // если профиля нет — показываем экран регистрации
+  const profile = loadProfile();
+  const [needRegistration, setNeedRegistration] = useState(!profile);
+
+  if (needRegistration) {
+    return <Registration onDone={() => setNeedRegistration(false)} />;
+  }
+
+  // иначе — карта
+  return <MapScreen />;
+}
+
+/* ===================== ЭКРАН КАРТЫ ===================== */
+
+function MapScreen() {
+  const profile = loadProfile(); // после регистрации уже есть
+  const avatarUrl = profile?.avatarDataUrl || null;
+  const birthday = profile?.birthday || null;
+
   const [me, setMe] = useState<LatLng>(FALLBACK);
-  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
-  const [birthday, setBirthday] = useState<string | null>(null);
 
   const mapRef = useRef<maplibregl.Map | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -40,22 +62,10 @@ export default function App() {
   const roRef = useRef<ResizeObserver | null>(null);
   const watchIdRef = useRef<number | null>(null);
 
-  // 0) Временный «профиль» до экрана регистрации (источник — localStorage)
+  // Геолокация (разовая + «живая»)
   useEffect(() => {
-    setAvatarUrl(localStorage.getItem("mm_avatar"));   // data:... или абсолютный URL
-    setBirthday(localStorage.getItem("mm_birthday"));  // YYYY-MM-DD
-  }, []);
-
-  // 1) Геолокация (разовая + «живая»), с корректными опциями для мобилок
-  useEffect(() => {
-    const opts: PositionOptions = {
-      enableHighAccuracy: true,
-      timeout: 8000,
-      maximumAge: 10_000,
-    };
-
+    const opts: PositionOptions = { enableHighAccuracy: true, timeout: 8000, maximumAge: 10_000 };
     if (navigator.geolocation) {
-      // 1.1 разовая
       navigator.geolocation.getCurrentPosition(
         ({ coords }) => {
           const p = { lat: coords.latitude, lon: coords.longitude };
@@ -68,18 +78,13 @@ export default function App() {
         () => {},
         opts
       );
-
-      // 1.2 «живая» позиция
       const id = navigator.geolocation.watchPosition(
-        ({ coords }) => {
-          setMe({ lat: coords.latitude, lon: coords.longitude });
-        },
+        ({ coords }) => setMe({ lat: coords.latitude, lon: coords.longitude }),
         () => {},
         opts
       );
       watchIdRef.current = id;
     }
-
     return () => {
       if (watchIdRef.current != null && navigator.geolocation.clearWatch) {
         navigator.geolocation.clearWatch(watchIdRef.current);
@@ -89,7 +94,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 2) Инициализация карты (без встроенного MapLibre атрибута)
+  // Инициализация карты (без встроенной атрибуции MapLibre)
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
@@ -104,20 +109,15 @@ export default function App() {
     map.addControl(new maplibregl.NavigationControl({ showZoom: true }), "bottom-right");
     mapRef.current = map;
 
-    // --- устойчивый resize для «половинной карты» ---
-    const forceResize = () => {
-      if (mapRef.current) mapRef.current.resize();
-    };
+    // устойчивый resize (фикс «полкарты»)
+    const forceResize = () => mapRef.current?.resize();
     map.once("render", forceResize);
     map.once("idle", forceResize);
     window.addEventListener("resize", forceResize);
     window.addEventListener("orientationchange", forceResize);
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") forceResize();
-    };
+    const onVisibility = () => document.visibilityState === "visible" && forceResize();
     document.addEventListener("visibilitychange", onVisibility);
 
-    // ResizeObserver на контейнер
     roRef.current = new ResizeObserver(forceResize);
     roRef.current.observe(containerRef.current);
 
@@ -136,14 +136,15 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 3) Обновляем маркер при смене аватара/даты рождения
+  // Обновлять маркер при изменении профиля
   useEffect(() => {
     if (mapRef.current) updateMarker(me, avatarUrl, isBirthdayToday(birthday));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [avatarUrl, birthday]);
 
-  // --- отрисовка «шапочки» ко Дню рождения ---
-  const createHat = () => {
+  // ——— helpers внутри компонента (без any) ———
+
+  function createHat(): HTMLDivElement {
     const hat = document.createElement("div");
     hat.style.position = "absolute";
     hat.style.top = "-6px";
@@ -159,10 +160,9 @@ export default function App() {
     hat.style.borderRadius = "4px 4px 0 0";
     hat.style.boxShadow = "0 2px 6px rgba(0,0,0,0.15)";
     return hat;
-  };
+  }
 
-  // --- круглый маркер с аватаром/заглушкой ---
-  const createMarkerElement = (avatar: string | null, showHat: boolean) => {
+  function createMarkerElement(avatar: string | null, showHat: boolean): HTMLDivElement {
     const wrap = document.createElement("div");
     wrap.style.position = "relative";
     wrap.style.width = "48px";
@@ -196,40 +196,39 @@ export default function App() {
 
     if (showHat) wrap.appendChild(createHat());
     return wrap;
-  };
+  }
 
-  // --- создание/обновление маркера ---
-  const updateMarker = (pos: LatLng, avatar: string | null, showHat: boolean) => {
+  function updateMarker(pos: LatLng, avatar: string | null, showHat: boolean): void {
+    if (!mapRef.current) return;
     const el = createMarkerElement(avatar, showHat);
-    const m = new maplibregl.Marker({ element: el, anchor: "center" }).setLngLat([
+    const marker = new maplibregl.Marker({ element: el, anchor: "center" }).setLngLat([
       pos.lon,
       pos.lat,
     ]);
+    // заменить предыдущий маркер, если он был
     markerRef.current?.remove();
-    markerRef.current = m.addTo(mapRef.current!);
-  };
+    markerRef.current = marker.addTo(mapRef.current);
+  }
 
-  // --- кнопка «Обновить» ---
   const recenter = () => {
     if (!mapRef.current) return;
     mapRef.current.flyTo({ center: [me.lon, me.lat], zoom: 14 });
     updateMarker(me, avatarUrl, isBirthdayToday(birthday));
   };
 
-  // --- UI ---
-  // Высота карты под мобильные панели: 100dvh минус «шапка+низ»
-  const mapHeight = "calc(100dvh - 190px)"; // при желании подстрой N px
+  // высота карты под мобилки (подстрой N px при желании)
+  const mapHeight = "calc(100dvh - 190px)";
 
   return (
     <div className="min-h-screen flex flex-col">
-      {/* Верхняя панель (поиск — позже) */}
+      {/* Верхняя панель (поиск позже) */}
       <header className="sticky top-0 z-10 px-4 pt-4">
         <div className="mx-auto max-w-xl bg-white/70 backdrop-blur border border-white/40 rounded-2xl shadow p-3">
-          <div className="text-sm text-slate-700">Пульс локаций (скоро)</div>
+          <div className="text-sm text-slate-700">Поиск локаций (скоро)</div>
         </div>
       </header>
 
-      {/* Карта + кастомная атрибуция OSM */}
+      {/* Карта + наша атрибуция OSM */}
       <main className="flex-1 p-4">
         <div
           className="relative w-full rounded-2xl overflow-hidden shadow"
@@ -238,7 +237,6 @@ export default function App() {
           <div ref={containerRef} className="absolute inset-0" />
           <div
             className="absolute left-2 bottom-2 text-xs text-slate-600 bg-white/80 backdrop-blur px-2 py-1 rounded border border-white/60 shadow"
-            style={{ pointerEvents: "auto" }}
           >
             ©{" "}
             <a
